@@ -1,37 +1,68 @@
-# Configuration Guide
+# Configuration Reference
 
-## 1. Overview
+This document is a concise reference to the main configuration values and services implemented in the RetroHub lab. The [architecture document](architecture.md) describes the topology and machine roles; the topic-specific documents in this directory will contain deeper implementation details as they are completed.
 
-This document describes the configuration of the main infrastructure services deployed in the RetroHub Active Directory Lab.
-
-The environment consists of three virtual machines running on an isolated Hyper-V network:
-
-- DC01 — Domain Controller, DNS and DHCP.
-- FS01 — File Server.
-- CLIENT01 — Domain workstation.
-
-The configuration covers Active Directory, DNS, DHCP, SMB file services, NTFS permissions, Group Policy, and PowerShell administration.
-
-## 2. Active Directory Domain Services
-
-### 2.1 Domain Deployment
-
-Active Directory Domain Services (AD DS) was installed on DC01.
-
-The server was promoted to a domain controller by creating a new forest with the following configuration:
+## 1. Environment
 
 | Property | Value |
 |---|---|
+| Hypervisor | Microsoft Hyper-V |
+| Virtual switch | `Virtual Switch - LAB-AD` |
+| Switch type | Internal |
 | Domain | `ad.retrohub.test` |
-| NetBIOS Name | `RETROHUB` |
-| Domain Controller | DC01 |
-| Server IP | `192.168.100.10` |
+| NetBIOS name | `RETROHUB` |
+| Network | `192.168.100.0/24` |
+| Default gateway | Not configured |
 
-The domain provides centralized authentication, user management, computer management, and policy administration.
+The Internal switch permits communication between the host and the lab virtual machines while isolating the lab DHCP service from the physical LAN.
 
-### 2.2 Organizational Units
+## 2. Virtual Machines
 
-The following Organizational Unit (OU) structure was created:
+| Machine | Operating system | Main roles | IPv4 |
+|---|---|---|---|
+| DC01 | Windows Server 2025 Desktop Experience | AD DS, DNS, DHCP, GPMC | `192.168.100.10/24` |
+| FS01 | Windows Server 2025 Server Core | File Server, SMB | `192.168.100.20/24` |
+| CLIENT01 | Windows Pro | Domain workstation | DHCP: `192.168.100.100` |
+
+The host's virtual Ethernet adapter uses `192.168.100.1/24`.
+
+## 3. Network Services
+
+### DNS
+
+DNS is hosted on DC01.
+
+- DNS server: `192.168.100.10`
+- DNS domain: `ad.retrohub.test`
+
+Useful checks:
+
+```powershell
+Resolve-DnsName DC01.ad.retrohub.test
+Resolve-DnsName -Type SRV _ldap._tcp.dc._msdcs.ad.retrohub.test
+ipconfig /all
+```
+
+### DHCP
+
+The DHCP Server role runs on DC01.
+
+| Setting | Value |
+|---|---|
+| Scope | `192.168.100.100–192.168.100.200` |
+| Subnet mask | `255.255.255.0` |
+| Option 006 — DNS | `192.168.100.10` |
+| Option 015 — DNS domain | `ad.retrohub.test` |
+| Option 003 — Router | Not configured |
+
+CLIENT01 obtains its IPv4 configuration automatically from this scope.
+
+## 4. Active Directory
+
+Domain: `ad.retrohub.test`  
+NetBIOS: `RETROHUB`
+
+The lab uses the following OU organization:
 
 ```text
 RetroHub
@@ -45,11 +76,9 @@ RetroHub
 └── Groups
 ```
 
-The structure separates user accounts, computer objects, and security groups according to their administrative purpose.
+The default Domain Controllers OU is retained for domain controller computer accounts.
 
-### 2.3 Security Groups and Users
-
-Three Global Security groups were created to represent the organization's departments:
+Department security groups:
 
 | Group | Department |
 |---|---|
@@ -57,265 +86,90 @@ Three Global Security groups were created to represent the organization's depart
 | `GG_IT` | Information Technology |
 | `GG_Finance` | Finance |
 
-Test accounts were created and assigned to their respective organizational units and security groups.
+Test user accounts were created in their respective department OUs and assigned to the corresponding groups.
 
-| User | Username | Department | Group |
-|---|---|---|---|
-| Ana Souza | `ana.souza` | HR | `GG_HR` |
-| Bruno Lima | `bruno.lima` | IT | `GG_IT` |
-| Carla Mendes | `carla.mendes` | Finance | `GG_Finance` |
+## 5. File Services
 
-These accounts were used to validate authentication, resource access, and Group Policy behavior.
+FS01 hosts the following directories and SMB shares:
 
-## 3. DNS Configuration
+| Directory | UNC path | Intended access |
+|---|---|---|
+| `C:\Shares\HR` | `\\FS01\HR` | `GG_HR` |
+| `C:\Shares\IT` | `\\FS01\IT` | `GG_IT` |
+| `C:\Shares\Finance` | `\\FS01\Finance` | `GG_Finance` |
+| `C:\Shares\Public` | `\\FS01\Public` | Domain Users |
 
-The DNS Server role was deployed on DC01.
+Both SMB share permissions and NTFS permissions are configured. Effective access is constrained by the combination of the two permission layers.
 
-The server provides internal name resolution for domain-joined machines.
+ABE is enabled to hide inaccessible files and folders within a share. It does not hide the names of separate SMB shares from users browsing the server.
 
-| Configuration | Value |
-|---|---|
-| DNS Server | `192.168.100.10` |
-| DNS Domain | `ad.retrohub.test` |
-| Primary DNS Host | DC01 |
+## 6. Group Policy
 
-DNS is essential for Active Directory because domain clients rely on DNS records to locate domain controllers and other domain services.
+The lab contains three main GPOs:
 
-The configuration was validated by checking:
+| GPO | Link | Purpose |
+|---|---|---|
+| `GPO - Domain Password and Lockout Policy` | Domain | Password and account lockout baseline |
+| `GPO - Workstation Security Baseline` | `Computers/Workstations` | Firewall, inactivity limit, Guest account |
+| `GPO - Department Drive Mapping` | `Users` | Department and public network drives |
 
-- Host A records.
-- Active Directory domain controller SRV records.
-- Client DNS configuration.
-- Domain controller discovery.
+Password and lockout settings:
 
-The following commands can be used to inspect the DNS configuration:
+- Password history: 10
+- Minimum password length: 12 characters
+- Password complexity: enabled
+- Account lockout threshold: 5 invalid attempts
+- Account lockout duration: 15 minutes
+- Lockout counter reset: 15 minutes
 
-```powershell
-Resolve-DnsName DC01.ad.retrohub.test
-
-Resolve-DnsName -Type SRV _ldap._tcp.dc._msdcs.ad.retrohub.test
-
-ipconfig /all
-```
-
-## 4. DHCP Configuration
-
-The DHCP Server role was installed on DC01.
-
-A DHCP scope was created for the `192.168.100.0/24` subnet.
-
-### 4.1 Scope Configuration
-
-| Property | Value |
-|---|---|
-| Scope Start | `192.168.100.100` |
-| Scope End | `192.168.100.200` |
-| Subnet Mask | `255.255.255.0` |
-| DNS Server | `192.168.100.10` |
-| DNS Domain | `ad.retrohub.test` |
-| Default Gateway | Not configured |
-
-The scope automatically assigns IPv4 addresses to client machines.
-
-### 4.2 DHCP Options
-
-The following DHCP options were configured:
-
-- Option 006: DNS Server — `192.168.100.10`.
-- Option 015: DNS Domain Name — `ad.retrohub.test`.
-- Option 003: Router — Not configured.
-
-No default gateway was configured because the network is isolated.
-
-### 4.3 Client Configuration
-
-CLIENT01 was initially configured with a static IP address.
-
-The configuration was changed to obtain an IPv4 address automatically through DHCP.
-
-The client successfully received the address `192.168.100.100`.
-
-Useful verification commands:
-
-```powershell
-ipconfig /release
-ipconfig /renew
-ipconfig /all
-```
-
-## 5. File Services and SMB Configuration
-
-FS01 was configured as the centralized file server.
-
-The server uses Windows Server 2025 Server Core.
-
-### 5.1 Directory Structure
-
-The following directory structure was created:
-
-```text
-C:\Shares
-├── HR
-├── IT
-├── Finance
-└── Public
-```
-
-Each directory was exposed through a separate SMB share.
-
-| Share | UNC Path |
-|---|---|
-| HR | `\\FS01\HR` |
-| IT | `\\FS01\IT` |
-| Finance | `\\FS01\Finance` |
-| Public | `\\FS01\Public` |
-
-### 5.2 Access Control
-
-Access permissions were configured according to department membership.
-
-| Resource | Authorized Users |
-|---|---|
-| HR | `GG_HR` |
-| IT | `GG_IT` |
-| Finance | `GG_Finance` |
-| Public | Domain Users |
-
-Administrative principals retain administrative access.
-
-Both SMB share permissions and NTFS permissions participate in the effective access decision.
-
-The more restrictive combination determines the final access result.
-
-### 5.3 Access-Based Enumeration
-
-Access-Based Enumeration (ABE) was enabled on the SMB shares.
-
-ABE hides files and folders inside a share when users do not have permission to access them.
-
-However, ABE does not automatically hide the names of separate SMB shares when browsing the file server.
-
-Therefore, users may still see share names such as HR, IT, and Finance, even when they cannot access their contents.
-
-ABE is treated as a usability feature rather than a replacement for access control.
-
-## 6. Group Policy Configuration
-
-Three Group Policy Objects (GPOs) were created to centralize security and workstation configuration.
-
-### 6.1 Domain Password and Lockout Policy
-
-**GPO:** `GPO - Domain Password and Lockout Policy`
-
-**Link:** Domain level.
-
-Configured settings:
-
-| Setting | Value |
-|---|---|
-| Password History | 10 passwords |
-| Minimum Password Length | 12 characters |
-| Password Complexity | Enabled |
-| Account Lockout Threshold | 5 invalid attempts |
-| Account Lockout Duration | 15 minutes |
-| Reset Lockout Counter After | 15 minutes |
-
-These settings establish baseline password and account lockout requirements for the domain.
-
-### 6.2 Workstation Security Baseline
-
-**GPO:** `GPO - Workstation Security Baseline`
-
-**Link:** `Computers/Workstations` OU.
-
-Configured settings:
+Workstation baseline:
 
 - Windows Defender Firewall enabled for Domain, Private, and Public profiles.
-- Interactive logon machine inactivity limit set to 600 seconds.
+- Machine inactivity limit: 600 seconds.
 - Guest account disabled.
 
-The objective is to establish basic security settings for domain workstations.
+Drive mapping uses Group Policy Preferences with item-level targeting:
 
-### 6.3 Department Drive Mapping
-
-**GPO:** `GPO - Department Drive Mapping`
-
-**Link:** `Users` OU.
-
-Drive Maps Group Policy Preferences were configured with item-level targeting based on security group membership.
-
-| Department | Drive | Network Path |
+| Department | Drive | UNC path |
 |---|---|---|
 | HR | H: | `\\FS01\HR` |
 | IT | I: | `\\FS01\IT` |
 | Finance | F: | `\\FS01\Finance` |
-| All domain users | P: | `\\FS01\Public` |
+| Domain users | P: | `\\FS01\Public` |
 
-This configuration automatically maps the appropriate network drives when users sign in.
+## 7. PowerShell Automation
 
-## 7. PowerShell Administration
+### Onboarding — `New-RetroHubUsers.ps1`
 
-PowerShell was used for administrative tasks and workflow automation.
+The script imports employee records from `scripts/new-users.csv`, maps each department to an OU and security group, checks whether the account already exists, prompts for an initial password, creates the AD account, and attempts to add it to the department group.
 
-Two scripts were developed as part of the project.
+The CSV uses a semicolon delimiter and the following columns:
 
-### 7.1 User Onboarding
+```csv
+FirstName;LastName;SamAccountName;Department
+Diego;Nunes;diego.nunes;HR
+Elisa;Prado;elisa.prado;IT
+Felipe;Costa;felipe.costa;Finance
+```
 
-**Script:** `New-RetroHubUsers.ps1`
+### Offboarding — `Disable-RetroHubUser.ps1`
 
-The onboarding script uses CSV input to automate employee account creation.
+The script accepts a SamAccountName and a departure reason. It checks whether the account exists and is enabled, then attempts to:
 
-Main operations:
+1. Disable the AD account.
+2. Remove membership in the department security group.
+3. Record the departure date in the account description and the reason in the `info` attribute.
+4. Move the account to the Disabled Users OU.
 
-1. Import employee records from a CSV file.
-2. Validate department information.
-3. Determine the target OU and security group.
-4. Check for existing accounts.
-5. Create Active Directory user accounts.
-6. Set an initial password during execution.
-7. Enable the account and require a password change at first logon.
-8. Add the user to the appropriate department group.
-9. Provide an execution summary.
+The script currently performs these operations in sequence. Its error handling should be strengthened so that a failed operation cannot be mistaken for a fully completed offboarding process.
 
-The exercise also covered input validation, duplicate detection, and error handling.
+## 8. Lab Scope and Limitations
 
-### 7.2 User Offboarding
+This environment is designed for practice and demonstration, not production use.
 
-**Script:** `Disable-RetroHubUser.ps1`
+- AD DS, DNS, and DHCP share one server.
+- The virtual network is isolated and has no default gateway.
+- Initial setup used the built-in domain Administrator account.
+- The scripts are functional learning exercises and still require improvements to validation, error handling, and execution reporting.
+- Centralized log collection, Sysmon, and SIEM monitoring are not yet deployed.
 
-The offboarding script accepts a SamAccountName and a departure reason.
-
-Main operations:
-
-1. Locate and validate the Active Directory account.
-2. Stop execution if the account does not exist or is already disabled.
-3. Disable the account.
-4. Remove department-group memberships.
-5. Record the departure date and reason in AD attributes.
-6. Move the account to a dedicated disabled-users OU.
-
-The workflow focuses on preserving account information while disabling access.
-
-In a real organization, additional actions would be necessary to revoke VPN access, cloud sessions, application permissions, authentication tokens, and other external access.
-
-## 8. Configuration Principles
-
-The following principles guided the implementation:
-
-- Centralized identity management through Active Directory.
-- Department-based access control through security groups.
-- Separation of file storage and domain controller responsibilities.
-- Centralized workstation configuration through Group Policy.
-- Automation of repetitive administrative tasks.
-- Network isolation to protect the physical LAN.
-- Validation of configurations through administrative commands and user-level testing.
-
-## 9. Limitations
-
-This is a learning environment rather than a production deployment.
-
-Some configurations were simplified for lab purposes, including the use of a single server for AD DS, DNS, and DHCP.
-
-The environment also uses the built-in domain Administrator during initial setup.
-
-A production implementation would require additional considerations regarding privileged access, service availability, monitoring, backup, and disaster recovery.
